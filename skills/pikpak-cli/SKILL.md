@@ -1,18 +1,18 @@
 ---
 name: pikpak-cli
 description: |
-  PikPak cloud storage CLI (pikpak). Run every cloud-drive operation from the command line: browse and search files, cloud-download magnets/torrents/links, manage download tasks, stream videos, upload local files and folders, download to disk, share files and restore others' shares, move/copy/rename/delete, register accounts and manage access tokens.
+  Operate PikPak cloud storage with the pikpak CLI: browse files, cloud-download magnets/torrents/links, manage tasks, play videos, upload/download, share and save shares, organize files, restore deleted files from the recycle bin, and manage accounts/tokens.
   Use this skill when the user mentions PikPak or a cloud drive, or asks to:
   - cloud-download a magnet, torrent or link, or check task progress
   - upload a local file or folder, or download cloud files to disk
   - play or watch a video, movie or series stored in the cloud
   - share files, or save/restore someone else's share
-  - browse, search, move, copy, rename or delete files, or create folders
+  - browse, search, move, copy, rename or delete files, create folders, or restore deleted files from the recycle bin
   - log in, register an account, or save a personal access token
   - check account info, storage space or VIP status
   Trigger it even without the word "PikPak" (e.g. "download this link", "upload this file", "what's in my cloud drive", "play that video", "share this file").
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # PikPak CLI Operation Skill
@@ -360,8 +360,8 @@ you get from a finished task to the file for `play` / `download`.
 pikpak mkdir <name>                      # Create folder in root directory
 pikpak mkdir <name> -p <parentID>        # Create folder in specified directory
 
-pikpak rm <fileID>                       # Delete file/folder
-pikpak rm <id1> <id2> <id3>              # Batch delete
+pikpak rm <fileID>                       # Move file/folder to the recycle bin (not permanent deletion)
+pikpak rm <id1> <id2> <id3>              # Batch move to the recycle bin
 
 pikpak mv <id>... <targetFolderID>       # Move (supports multiple source files)
 pikpak cp <id>... <targetFolderID>       # Copy (supports multiple source files)
@@ -371,6 +371,38 @@ pikpak rename <fileID> <newName>         # Rename
 pikpak star <fileID>                     # Star
 pikpak unstar <fileID>                   # Unstar
 ```
+
+### Recycle Bin
+
+```bash
+pikpak trash ls                              # One page across all original directories
+pikpak trash ls -l 100 -t <pageToken>        # --limit default 100; --token for the next page
+pikpak trash ls -F json                      # Also supports -F yaml
+pikpak trash restore <fileID>                 # Request restoration of one file/folder
+pikpak trash restore <id1> <id2> <id3>        # Submit one batch restore request
+pikpak trash restore <fileID> -F json
+```
+
+`rm` moves items to the recycle bin; normal `ls` excludes them. To undo deletion,
+find the IDs with `trash ls`, then use `trash restore` before the service removes
+the items permanently. Each listing is one page: pass `next_page_token` back with
+`-t` until it is absent. No automatic full-bin scan or restore-all operation is provided.
+
+`trash ls -F json` returns `files` plus optional `next_page_token`. File fields:
+`id`, `parent_id`, `name`, `kind` (`file`/`folder`), display-formatted `size`, and
+optional `delete_time`. **`delete_time` is the scheduled permanent-deletion time,
+not when the item was moved to trash**; the API string is passed through unchanged.
+Do not derive it from `modified` or assume an account-independent retention period.
+
+`trash restore -F json` returns `{"status":"accepted","ids":[...]}`. It submits
+an asynchronous request, not a verified per-file completion result. The SDK does
+not return the task ID or per-item results. Check the original folders with `ls`
+after processing; do not claim every item has been restored solely from `accepted`.
+The service controls original-location, missing-parent and name-conflict handling.
+There is no `--parent`/destination flag; use `mv` after restoration if needed.
+
+This restores **deleted files**, unlike `share restore`, which saves shared files
+to your drive. The recycle-bin commands are CLI-only; `pikpak mcp` tools are unchanged.
 
 ### Share Management
 
@@ -649,7 +681,9 @@ pikpak share restore <shareID> -p <password> --parent <folderID>  # Restore to s
 | "Share this file" | `pikpak share create <fileID>` |
 | "Save this share" / "Restore share" | `pikpak share restore <shareID>` |
 | "Create folder" / "Make a directory" | `pikpak mkdir <name>` |
-| "Delete this" | `pikpak rm <fileID>` |
+| "Delete this" | `pikpak rm <fileID>` (moves to the recycle bin) |
+| "Show the recycle bin" / "Find deleted files" | `pikpak trash ls -F json` (follow `next_page_token` with `-t`) |
+| "Restore deleted files" / "Undo deletion" | `pikpak trash ls -F json`, then `pikpak trash restore <fileID...>` |
 | "How much space left" / "Account info" | `pikpak auth status` |
 | "Report a bug" / "Contact support" / "Submit feedback" | `pikpak config log on`, reproduce, then `pikpak feedback submit "<content>" -y` |
 | "Did support reply" / "My feedback status" | `pikpak feedback ls` then `pikpak feedback get <feedbackID>` |
@@ -660,14 +694,14 @@ pikpak share restore <shareID> -p <password> --parent <folderID>  # Restore to s
 
 1. **Prefer JSON format**: `pikpak ls -F json` contains `files` plus an optional `next_page_token`, with file fields including `id`, `parent_id`, `mime_type`, `file_category`, `modified`, and `hash`
 2. **File type**: Use `mime_type` (e.g., `video/mp4`) or `file_category` (e.g., `video`), more reliable than file extension
-3. **ID lookup**: File/folder IDs from `ls` or `get` output; task IDs from `task add` return or `task ls`; share IDs from `share create` or `share ls`; feedback IDs from `feedback submit` return or `feedback ls`
+3. **ID lookup**: File/folder IDs from `ls` or `get` output; deleted file/folder IDs from `trash ls`; task IDs from `task add` return or `task ls`; share IDs from `share create` or `share ls`; feedback IDs from `feedback submit` return or `feedback ls`
 4. **Root directory**: ID is empty string `""`, not `/` or `/root`
 5. **Sizes and timestamps are display strings**: `size` is formatted (e.g. `1.2 GB`, `-` for folders), `modified`/`created` are local text — `YYYY-MM-DD HH:MM` from `ls`, `YYYY-MM-DD HH:MM:SS` from `get` — not bytes or RFC3339, so never parse them as numbers. `--raw` gives byte counts and RFC3339 instead
 6. **Missing a field? Use `--raw`, not a `get` loop**: `ls`/`get` return a reduced 9/12-field shape. Duration, resolution, source magnet, codecs, audit status, byte-exact size and anything the API adds later live **only** in `--raw` (see Raw API Output). One `pikpak ls --raw` covers a whole folder; calling `pikpak get` per file is slower *and* still has no duration
 
 ### Non-existent Features
 
-- **No trash/restore-from-trash command**: `rm` is the only deletion entry point
+- **No permanent deletion, empty-trash, restore-all or restore-by-name command**: use `rm` to move to trash, `trash ls` to find IDs and `trash restore <fileID...>` to request restoration
 - **No `--continue` for `auth register`**: registration cannot be polled non-interactively (see Authentication)
 - **No `pikpak url`**: use `download --url-only`, `play --url-only` or `get --url-type`
 - **No `pikpak data`**: local cleanup is `config log clean`
