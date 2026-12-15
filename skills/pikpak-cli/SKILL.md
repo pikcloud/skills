@@ -1,18 +1,19 @@
 ---
 name: pikpak-cli
 description: |
-  Operate PikPak cloud storage with the pikpak CLI: browse files, cloud-download magnets/torrents/links, manage tasks, play videos, upload/download, share and save shares, organize files, restore deleted files from the recycle bin, and manage accounts/tokens.
+  Use the pikpak CLI to search PikPak files and folders by name, manage cloud downloads, play videos, transfer and share files, restore deleted items, and manage accounts and tokens.
   Use this skill when the user mentions PikPak or a cloud drive, or asks to:
   - cloud-download a magnet, torrent or link, or check task progress
   - upload a local file or folder, or download cloud files to disk
   - play or watch a video, movie or series stored in the cloud
   - share files, or save/restore someone else's share
-  - browse, search, move, copy, rename or delete files, create folders, or restore deleted files from the recycle bin
+  - find a file or folder by name across the drive or inside a folder
+  - browse, move, copy, rename or delete files, create folders, or restore deleted files from the recycle bin
   - log in, register an account, or save a personal access token
   - check account info, storage space or VIP status
   Trigger it even without the word "PikPak" (e.g. "download this link", "upload this file", "what's in my cloud drive", "play that video", "share this file").
 metadata:
-  version: "1.0.1"
+  version: "1.0.2"
 ---
 
 # PikPak CLI Operation Skill
@@ -147,11 +148,33 @@ from the output and pass it back with `-t` to continue. `-l` is a page-size requ
 cap — the service returns 10 items for any smaller value, and a page may also come back short of
 `-l` when the folder ends.
 
-### File Search (unavailable)
+### File Name Search
 
-The `search` command is disabled in this release because the server-side search
-API is unavailable. Do not suggest or run `pikpak search`; locate files by
-walking folders with `pikpak ls` (optionally `-F json`) instead.
+Use `search` to find files and folders by name, `ls` to browse one directory,
+and `trash ls` to find deleted items. Pass one nonblank keyword; quote phrases.
+
+```bash
+pikpak search "annual report" -F json                    # Whole drive (default -p "*")
+pikpak search "mp4" --type file -F json                  # Name matches, not a format filter
+pikpak search "photos" -p "$folder_id" --type folder -F json  # Descendants at any depth
+pikpak search "report" -p "" -F json                     # Root level only
+pikpak search "三体" --type file -l 25 -F json
+pikpak search "三体" --type file -l 25 -t "$next_page_token" -F json
+```
+
+- `-p/--parent` takes a folder ID, not a path. Resolve it first. Omitting `--type`
+  includes both files and folders. Only completed, non-trashed items are returned.
+- Results are ranked and may be fuzzy. Search does not inspect file contents.
+  For an exact filename or extension, check `name` on each page. If multiple
+  candidates fit, use `id` and `parent_id` to disambiguate before acting.
+- JSON/YAML matches `ls`: `files` plus optional `next_page_token`. For more results,
+  pass that token unchanged with `-t/--token` and keep the keyword, scope, type
+  and page size unchanged, even after an empty page. `-l/--limit` requests 1–100
+  items (default 100). Search stops at 1,000 results and reports no total.
+- **If search is unavailable**, report the failure, not “no matches”. Offer
+  `pikpak ls -p "$folder_id" -F json` for a known folder or `pikpak ls -F json`
+  for root. Follow `ls`'s own page tokens and state which folders were checked;
+  one listing is not a recursive search. Do not silently crawl the entire drive.
 
 ### File Details
 
@@ -172,13 +195,14 @@ URLs are only returned for files — `--url-type` on a folder yields metadata on
 
 ### Raw API Output (`--raw`)
 
-`pikpak ls --raw` and `pikpak get <fileID> --raw` print the PikPak drive API's response body
-**verbatim** (only re-indented). Use them whenever the field you need is not in the reduced `ls` /
-`get` shapes above.
+`pikpak ls --raw`, `pikpak get <fileID> --raw` and `pikpak search <keyword> --raw`
+print the PikPak drive API's response body **verbatim** (only re-indented). Use them
+whenever the field you need is not in the reduced output.
 
 ```bash
-pikpak ls --raw                                  # Whole listing, every field the API returns
+pikpak ls --raw                                  # One page, every field the API returns
 pikpak ls --raw -p <folderID> -l 500             # Same filters/paging flags as plain ls
+pikpak search "report" --type file --raw         # Raw search page; -F yaml converts it
 pikpak get <fileID> --raw                        # One file, usage=ALL
 pikpak ls --raw -F yaml                          # Same body converted to YAML
 ```
@@ -204,10 +228,9 @@ pikpak ls --raw -F yaml                          # Same body converted to YAML
   a literal `&` (never `\u0026`). Safe to feed straight into `jq`.
 - **Always structured.** `--raw` implies JSON output even without `-F`; `-F yaml` converts the same
   body. There is no human-readable table in this mode.
-- **`ls --raw` is one request per page, not per file.** Same `-p` / `-l` / `-t` / `--type` flags and
-  the same server-side filters (non-trashed, `PHASE_TYPE_COMPLETE`) as plain `ls`. Paging is
-  unchanged: read `next_page_token` from the raw body and pass it back with `-t`. Raise `-l` (e.g.
-  `-l 500`) to cover a large folder in one call instead of looping `get`.
+- **`ls --raw` and `search --raw` return one page per request.** Keep the same
+  scope and filters. Pass `next_page_token` back with `-t` to the same command.
+  `-l 500` is for `ls` only; the maximum `search` page size is 100.
 - **`--type` combines with `--raw`.** It is a server-side `kind` filter (`drive#file` /
   `drive#folder`), so the passthrough body already contains only the requested kind and a page
   still holds up to `-l` items. Client-side `jq` filtering on `.files[] | select(.kind == …)` is
@@ -512,7 +535,7 @@ pikpak config ls                  # Settings file, log directory, state, expiry,
 Workflow for reporting a bug: `pikpak config log on` → reproduce the failure → `pikpak feedback
 submit "<what happened>" -y` → `pikpak config log off`.
 
-Content: `~/.pikpak/logs/cli-<date>.log` holds the invocation (secrets masked), the outcome
+Content: `~/.pikpak/logs/cli-<date>.log` holds the invocation (secrets and search arguments masked), the outcome
 (error code/reason/request ID) and one line per HTTP request (method, path, query parameter
 *names*, status, duration, request ID) — never bodies, headers or tokens. Files rotate daily and
 at 2 MB, history is pruned after 7 days. The switch expires by itself; `PIKPAK_NO_LOG=1`
@@ -615,7 +638,7 @@ treated the same way. A successful `pikpak update` refreshes untouched installs.
 
 **Find and Play Video**
 ```bash
-pikpak ls --type file -F json   # Browse the folder to find the video file ID
+pikpak search "title" --type file -F json   # Identify the video by name and parent_id
 pikpak play <fileID>            # Play directly
 ```
 
@@ -629,7 +652,7 @@ pikpak task watch <taskID>      # Watch separately
 
 **Download File to Local**
 ```bash
-pikpak ls --type file -F json   # Browse the folder to find the file ID
+pikpak search "name" --type file -F json    # Identify the file by name and parent_id
 pikpak download <fileID> -o ~/Downloads/movie.mp4
 ```
 
@@ -670,8 +693,8 @@ pikpak share restore <shareID> -p <password> --parent <folderID>  # Restore to s
 | "I have an invite code" / "Use my friend's invitation" | `pikpak auth register --affiliate <code>` |
 | "Use this token" / "Set my API token" | `pikpak auth token <token>` or `PIKPAK_TOKEN=<token>` |
 | "What's in the cloud" / "List files" | `pikpak ls` |
-| "Search/find a file or folder" | `pikpak ls` (search is unavailable) |
-| "Videos longer than X" / "Duration, resolution, or source magnet of files" | `pikpak ls --raw` (once, then filter `.files[].params`), never `get` per file |
+| "Search/find a file or folder by name" | `pikpak search "<keyword>" -F json`; add `-p <folderID>` for a subtree |
+| "Videos longer than X" / "Duration, resolution, or source magnet of files" | Use `pikpak search "<keyword>" --raw` for name matches or `pikpak ls --raw` for a folder. Filter `.files[].params` per page, not `get` per file. |
 | "Download this link" / "Cloud download" / "Cloud add" | `pikpak task add <url> -w` |
 | "Upload this file" / "Upload this folder" / "Put this into the cloud" | `pikpak upload <path>` |
 | "Play this video" / "Watch this movie" | `pikpak play <fileID>` |
@@ -692,12 +715,12 @@ pikpak share restore <shareID> -p <password> --parent <folderID>  # Restore to s
 
 ### AI Usage Principles
 
-1. **Prefer JSON format**: `pikpak ls -F json` contains `files` plus an optional `next_page_token`, with file fields including `id`, `parent_id`, `mime_type`, `file_category`, `modified`, and `hash`
+1. **Prefer JSON format**: `ls` and `search` with `-F json` return `files` plus an optional `next_page_token`, with file fields including `id`, `parent_id`, `mime_type`, `file_category`, `modified`, and `hash`
 2. **File type**: Use `mime_type` (e.g., `video/mp4`) or `file_category` (e.g., `video`), more reliable than file extension
-3. **ID lookup**: File/folder IDs from `ls` or `get` output; deleted file/folder IDs from `trash ls`; task IDs from `task add` return or `task ls`; share IDs from `share create` or `share ls`; feedback IDs from `feedback submit` return or `feedback ls`
+3. **ID lookup**: File/folder IDs from `ls`, `get` or `search`; deleted file/folder IDs from `trash ls`; task IDs from `task add` return or `task ls`; share IDs from `share create` or `share ls`; feedback IDs from `feedback submit` return or `feedback ls`
 4. **Root directory**: ID is empty string `""`, not `/` or `/root`
 5. **Sizes and timestamps are display strings**: `size` is formatted (e.g. `1.2 GB`, `-` for folders), `modified`/`created` are local text — `YYYY-MM-DD HH:MM` from `ls`, `YYYY-MM-DD HH:MM:SS` from `get` — not bytes or RFC3339, so never parse them as numbers. `--raw` gives byte counts and RFC3339 instead
-6. **Missing a field? Use `--raw`, not a `get` loop**: `ls`/`get` return a reduced 9/12-field shape. Duration, resolution, source magnet, codecs, audit status, byte-exact size and anything the API adds later live **only** in `--raw` (see Raw API Output). One `pikpak ls --raw` covers a whole folder; calling `pikpak get` per file is slower *and* still has no duration
+6. **Missing a field? Use `--raw`, not a `get` loop**: request raw pages from `ls` or `search` for duration, resolution, source magnet, codecs, audit status and byte-exact size (see Raw API Output).
 
 ### Non-existent Features
 
@@ -705,7 +728,6 @@ pikpak share restore <shareID> -p <password> --parent <folderID>  # Restore to s
 - **No `--continue` for `auth register`**: registration cannot be polled non-interactively (see Authentication)
 - **No `pikpak url`**: use `download --url-only`, `play --url-only` or `get --url-type`
 - **No `pikpak data`**: local cleanup is `config log clean`
-- **No `pikpak search`**: the entry point is disabled while the server-side search API is down; walk folders with `ls`
 
 ## Error Handling
 
@@ -732,6 +754,8 @@ Exit codes: `1` = command/runtime failure, `2` = invalid usage (unknown flag, wr
 | `UNAUTHENTICATED` / `UNAUTHORIZED` / `TOKEN_EXPIRED` / `TOKEN_REFRESH_FAILED` | Not logged in, or the saved session expired/was revoked. Such dead sessions are cleared automatically on the next command. | Re-run `pikpak auth login` |
 | `ACCESS_DENIED` | Authorization was denied, or the token lacks permission for this resource (local credentials are left untouched). | Re-run `pikpak auth login` |
 | `FILE_NOT_FOUND` / `INVALID_FILE_ID` / `INVALID_PARENT_ID` | Wrong ID | Verify the ID with `pikpak ls` |
+| `FILE_INVALID_FILE_FILTERS` on `search` | If `--verbose` shows an allowed-key list without `name`, the server does not accept name searches. | Report the unsupported filter and offer scoped `ls` as above. Changing the keyword or logging in again will not help. |
+| `search` absent from `pikpak --help` or disabled by this build (`SERVICE_UNAVAILABLE`) | The installed CLI lacks an active search command. | Suggest `pikpak update` or use scoped `ls`. |
 | `CREDENTIALS_ERROR` | Broken/missing credentials file | Re-run `pikpak auth login`, or check `PIKPAK_DIR` / `PIKPAK_CREDENTIALS` |
 | `FILE_SPACE_NOT_ENOUGH` | Insufficient cloud storage space | `pikpak auth status` to check quota, clean up files |
 | `TASK_DAILY_CREATE_LIMIT` | Daily task creation limit reached | VIP limit, wait for next day to reset |
@@ -741,7 +765,6 @@ Exit codes: `1` = command/runtime failure, `2` = invalid usage (unknown flag, wr
 | `TIMEOUT` / `REQUEST_FAILED` / `NETWORK_ERROR` | Network problem | Check connectivity and retry |
 | `FILESYSTEM_ERROR` | Local path missing or not readable/writable (`upload`, `download`, `--checkpoint`) | Check the path and its permissions |
 | `INVALID_ARGUMENT` / `USAGE_ERROR` | Wrong arguments, or a confirmation flag (`-y`) missing in a non-interactive run | Re-run with `--help` to check the arguments |
-| `SERVICE_UNAVAILABLE` | Server-side feature is off (currently `search`) | Use the documented alternative (`ls` instead of `search`) |
 | `COMMAND_FAILED` | Fallback for an error with no service code | Re-run with `-v` for details |
 
 Service codes are normalized to upper case before they are printed or serialized, so match
