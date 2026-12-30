@@ -7,13 +7,13 @@ description: |
   - play or watch a video, movie or series stored in the cloud
   - share files, or save/restore someone else's share
   - find a file or folder by name across the drive or inside a folder
-  - find copies of a file by its PikPak hash (GCID), even after renaming
+  - find copies of a file by its PikPak hash, even after renaming
   - browse, move, copy, rename or delete files, create folders, or restore deleted files from the recycle bin
   - log in, register an account, or save a personal access token
   - check account info, storage space or VIP status
   Trigger it even without the word "PikPak" (e.g. "download this link", "upload this file", "what's in my cloud drive", "play that video", "share this file").
 metadata:
-  version: "1.0.3"
+  version: "1.0.4"
 ---
 
 # PikPak CLI Operation Skill
@@ -183,7 +183,7 @@ pikpak search --hash "$hash" -F json
 pikpak search --hash "$hash" -t "$next_page_token" -F json
 ```
 
-Use the file's `hash` (GCID) from `get -F json` or `ls -F json`, not its file ID
+Use the file's `hash` from `get -F json` or `ls -F json`, not its file ID
 or a torrent info hash. A positional argument searches names, never hashes.
 `--hash` searches the whole drive for completed, non-trashed files. Do not add
 a keyword, `-p/--parent` or `--type`. If the flag is unavailable, suggest
@@ -721,7 +721,7 @@ pikpak share restore <shareID> -p <password> --parent <folderID>  # Restore to s
 | "Use this token" / "Set my API token" | `pikpak auth token <token>` or `PIKPAK_TOKEN=<token>` |
 | "What's in the cloud" / "List files" | `pikpak ls` |
 | "Search/find a file or folder by name" | `pikpak search "<keyword>" -F json`; add `-p <folderID>` for a subtree |
-| "Find all copies with this hash / GCID" | `pikpak search --hash "$hash" -F json`; follow every page and keep distinct file IDs. |
+| "Find all copies with this hash" | `pikpak search --hash "$hash" -F json`; follow every page and keep distinct file IDs. |
 | "Videos longer than X" / "Duration, resolution, or source magnet of files" | Use `pikpak search "<keyword>" --raw` for name matches or `pikpak ls --raw` for a folder. Filter `.files[].params` per page, not `get` per file. |
 | "Download this link" / "Cloud download" / "Cloud add" | `pikpak task add <url> -w` |
 | "Upload this file" / "Upload this folder" / "Put this into the cloud" | `pikpak upload <path>` |
