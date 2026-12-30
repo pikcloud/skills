@@ -26,7 +26,7 @@ installs into whichever agents it finds on your machine.
 
 | Skill | What it does |
 |---|---|
-| [`pikpak-cli`](skills/pikpak-cli/) | Search PikPak files and folders by name, cloud-download magnets/torrents, manage tasks, stream videos, upload/download, share and restore, organize files, and manage accounts and tokens. |
+| [`pikpak-cli`](skills/pikpak-cli/) | Search PikPak files and folders by name, find copies by exact file hash (GCID), cloud-download magnets/torrents, manage tasks, stream videos, upload/download, share and restore, organize files, and manage accounts and tokens. |
 
 ## Layout
 

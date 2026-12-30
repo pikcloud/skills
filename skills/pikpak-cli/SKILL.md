@@ -1,19 +1,19 @@
 ---
 name: pikpak-cli
 description: |
-  Use the pikpak CLI to search PikPak files and folders by name, manage cloud downloads, play videos, transfer and share files, restore deleted items, and manage accounts and tokens.
-  Use this skill when the user mentions PikPak or a cloud drive, or asks to:
+  Use the pikpak CLI for PikPak cloud storage. Trigger when the user mentions PikPak or a cloud drive, or asks to:
   - cloud-download a magnet, torrent or link, or check task progress
   - upload a local file or folder, or download cloud files to disk
   - play or watch a video, movie or series stored in the cloud
   - share files, or save/restore someone else's share
   - find a file or folder by name across the drive or inside a folder
+  - find copies of a file by its PikPak hash (GCID), even after renaming
   - browse, move, copy, rename or delete files, create folders, or restore deleted files from the recycle bin
   - log in, register an account, or save a personal access token
   - check account info, storage space or VIP status
   Trigger it even without the word "PikPak" (e.g. "download this link", "upload this file", "what's in my cloud drive", "play that video", "share this file").
 metadata:
-  version: "1.0.2"
+  version: "1.0.3"
 ---
 
 # PikPak CLI Operation Skill
@@ -170,11 +170,28 @@ pikpak search "三体" --type file -l 25 -t "$next_page_token" -F json
 - JSON/YAML matches `ls`: `files` plus optional `next_page_token`. For more results,
   pass that token unchanged with `-t/--token` and keep the keyword, scope, type
   and page size unchanged, even after an empty page. `-l/--limit` requests 1–100
-  items (default 100). Search stops at 1,000 results and reports no total.
+  items (default 100). Name search stops at 1,000 results and reports no total.
 - **If search is unavailable**, report the failure, not “no matches”. Offer
   `pikpak ls -p "$folder_id" -F json` for a known folder or `pikpak ls -F json`
   for root. Follow `ls`'s own page tokens and state which folders were checked;
   one listing is not a recursive search. Do not silently crawl the entire drive.
+
+### Exact File Hash Search
+
+```bash
+pikpak search --hash "$hash" -F json
+pikpak search --hash "$hash" -t "$next_page_token" -F json
+```
+
+Use the file's `hash` (GCID) from `get -F json` or `ls -F json`, not its file ID
+or a torrent info hash. A positional argument searches names, never hashes.
+`--hash` searches the whole drive for completed, non-trashed files. Do not add
+a keyword, `-p/--parent` or `--type`. If the flag is unavailable, suggest
+`pikpak update` rather than scanning the drive or reporting no matches.
+
+Follow `next_page_token` with the same hash until empty or absent. Drive may
+override `-l`. Keep every match: copies can have different names and locations.
+Use `id` and `parent_id` to distinguish them before acting.
 
 ### File Details
 
@@ -195,7 +212,7 @@ URLs are only returned for files — `--url-type` on a folder yields metadata on
 
 ### Raw API Output (`--raw`)
 
-`pikpak ls --raw`, `pikpak get <fileID> --raw` and `pikpak search <keyword> --raw`
+`pikpak ls --raw`, `pikpak get <fileID> --raw` and `pikpak search --raw` (name or hash)
 print the PikPak drive API's response body **verbatim** (only re-indented). Use them
 whenever the field you need is not in the reduced output.
 
@@ -230,8 +247,8 @@ pikpak ls --raw -F yaml                          # Same body converted to YAML
   body. There is no human-readable table in this mode.
 - **`ls --raw` and `search --raw` return one page per request.** Keep the same
   scope and filters. Pass `next_page_token` back with `-t` to the same command.
-  `-l 500` is for `ls` only; the maximum `search` page size is 100.
-- **`--type` combines with `--raw`.** It is a server-side `kind` filter (`drive#file` /
+  `-l 500` is for `ls` only; `search` accepts `-l` up to 100.
+- **`--type` combines with `--raw` for `ls` and name search.** It is a server-side `kind` filter (`drive#file` /
   `drive#folder`), so the passthrough body already contains only the requested kind and a page
   still holds up to `-l` items. Client-side `jq` filtering on `.files[] | select(.kind == …)` is
   no longer needed.
@@ -636,6 +653,16 @@ treated the same way. A successful `pikpak update` refreshes untouched installs.
 
 ## Common Workflows
 
+**Find copies of a known file, even if renamed**
+```bash
+hash=$(pikpak get "$file_id" -F json | jq -er 'select(.type == "file") | .hash | select(type == "string" and length > 0 and . != "-")') &&
+  pikpak search --hash "$hash" -F json
+```
+
+If there is no usable file hash, stop rather than searching by name. Follow every
+page with `-t`. To report *other* copies, exclude only the original `id`, not
+all files with the original name. Do not delete any matches without confirmation.
+
 **Find and Play Video**
 ```bash
 pikpak search "title" --type file -F json   # Identify the video by name and parent_id
@@ -694,6 +721,7 @@ pikpak share restore <shareID> -p <password> --parent <folderID>  # Restore to s
 | "Use this token" / "Set my API token" | `pikpak auth token <token>` or `PIKPAK_TOKEN=<token>` |
 | "What's in the cloud" / "List files" | `pikpak ls` |
 | "Search/find a file or folder by name" | `pikpak search "<keyword>" -F json`; add `-p <folderID>` for a subtree |
+| "Find all copies with this hash / GCID" | `pikpak search --hash "$hash" -F json`; follow every page and keep distinct file IDs. |
 | "Videos longer than X" / "Duration, resolution, or source magnet of files" | Use `pikpak search "<keyword>" --raw` for name matches or `pikpak ls --raw` for a folder. Filter `.files[].params` per page, not `get` per file. |
 | "Download this link" / "Cloud download" / "Cloud add" | `pikpak task add <url> -w` |
 | "Upload this file" / "Upload this folder" / "Put this into the cloud" | `pikpak upload <path>` |
@@ -754,7 +782,7 @@ Exit codes: `1` = command/runtime failure, `2` = invalid usage (unknown flag, wr
 | `UNAUTHENTICATED` / `UNAUTHORIZED` / `TOKEN_EXPIRED` / `TOKEN_REFRESH_FAILED` | Not logged in, or the saved session expired/was revoked. Such dead sessions are cleared automatically on the next command. | Re-run `pikpak auth login` |
 | `ACCESS_DENIED` | Authorization was denied, or the token lacks permission for this resource (local credentials are left untouched). | Re-run `pikpak auth login` |
 | `FILE_NOT_FOUND` / `INVALID_FILE_ID` / `INVALID_PARENT_ID` | Wrong ID | Verify the ID with `pikpak ls` |
-| `FILE_INVALID_FILE_FILTERS` on `search` | If `--verbose` shows an allowed-key list without `name`, the server does not accept name searches. | Report the unsupported filter and offer scoped `ls` as above. Changing the keyword or logging in again will not help. |
+| `FILE_INVALID_FILE_FILTERS` on name search | If `--verbose` shows an allowed-key list without `name`, the server does not accept name searches. | Report the unsupported filter and offer scoped `ls` as above. Changing the keyword or logging in again will not help. |
 | `search` absent from `pikpak --help` or disabled by this build (`SERVICE_UNAVAILABLE`) | The installed CLI lacks an active search command. | Suggest `pikpak update` or use scoped `ls`. |
 | `CREDENTIALS_ERROR` | Broken/missing credentials file | Re-run `pikpak auth login`, or check `PIKPAK_DIR` / `PIKPAK_CREDENTIALS` |
 | `FILE_SPACE_NOT_ENOUGH` | Insufficient cloud storage space | `pikpak auth status` to check quota, clean up files |
